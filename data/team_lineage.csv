@@ -1,0 +1,43 @@
+constructorRef,from_year,to_year,lineage,lineage_label,note
+tyrrell,1970,1998,brackley,Tyrrell / BAR / Honda / Brawn / Mercedes,Tyrrell sold to British American Racing
+bar,1999,2005,brackley,Tyrrell / BAR / Honda / Brawn / Mercedes,
+honda,2006,2008,brackley,Tyrrell / BAR / Honda / Brawn / Mercedes,Honda bought BAR
+brawn,2009,2009,brackley,Tyrrell / BAR / Honda / Brawn / Mercedes,Management buyout of Honda
+mercedes,2010,2026,brackley,Tyrrell / BAR / Honda / Brawn / Mercedes,Mercedes bought Brawn
+toleman,1981,1985,enstone,Toleman / Benetton / Renault / Lotus / Alpine,
+benetton,1986,2001,enstone,Toleman / Benetton / Renault / Lotus / Alpine,
+renault,2002,2011,enstone,Toleman / Benetton / Renault / Lotus / Alpine,Renault works team era 1977-85 is a separate lineage
+lotus_f1,2012,2015,enstone,Toleman / Benetton / Renault / Lotus / Alpine,
+renault,2016,2020,enstone,Toleman / Benetton / Renault / Lotus / Alpine,
+alpine,2021,2026,enstone,Toleman / Benetton / Renault / Lotus / Alpine,
+jordan,1991,2005,silverstone,Jordan / Force India / Racing Point / Aston Martin,
+mf1,2006,2006,silverstone,Jordan / Force India / Racing Point / Aston Martin,
+spyker_mf1,2006,2006,silverstone,Jordan / Force India / Racing Point / Aston Martin,
+spyker,2007,2007,silverstone,Jordan / Force India / Racing Point / Aston Martin,
+force_india,2008,2018,silverstone,Jordan / Force India / Racing Point / Aston Martin,
+racing_point,2019,2020,silverstone,Jordan / Force India / Racing Point / Aston Martin,
+aston_martin,2021,2026,silverstone,Jordan / Force India / Racing Point / Aston Martin,1959-60 Aston Martin is a separate lineage
+stewart,1997,1999,milton_keynes,Stewart / Jaguar / Red Bull,
+jaguar,2000,2004,milton_keynes,Stewart / Jaguar / Red Bull,
+red_bull,2005,2026,milton_keynes,Stewart / Jaguar / Red Bull,
+minardi,1985,2005,faenza,Minardi / Toro Rosso / AlphaTauri / Racing Bulls,
+toro_rosso,2006,2019,faenza,Minardi / Toro Rosso / AlphaTauri / Racing Bulls,
+alphatauri,2020,2023,faenza,Minardi / Toro Rosso / AlphaTauri / Racing Bulls,
+rb,2024,2026,faenza,Minardi / Toro Rosso / AlphaTauri / Racing Bulls,
+sauber,1993,2005,hinwil,Sauber / BMW Sauber / Alfa Romeo / Audi,
+bmw_sauber,2006,2010,hinwil,Sauber / BMW Sauber / Alfa Romeo / Audi,
+sauber,2011,2018,hinwil,Sauber / BMW Sauber / Alfa Romeo / Audi,
+alfa,2019,2023,hinwil,Sauber / BMW Sauber / Alfa Romeo / Audi,1963 and 1979-85 Alfa Romeo entries are separate lineages
+sauber,2024,2025,hinwil,Sauber / BMW Sauber / Alfa Romeo / Audi,
+audi,2026,2026,hinwil,Sauber / BMW Sauber / Alfa Romeo / Audi,Audi bought Sauber
+lotus_racing,2010,2011,caterham,Lotus Racing / Caterham,
+caterham,2012,2014,caterham,Lotus Racing / Caterham,
+virgin,2010,2011,manor,Virgin / Marussia / Manor,
+marussia,2012,2015,manor,Virgin / Marussia / Manor,
+manor,2015,2016,manor,Virgin / Marussia / Manor,
+arrows,1978,2002,arrows,Arrows / Footwork,
+footwork,1991,1996,arrows,Arrows / Footwork,Arrows raced as Footwork 1991-96
+ligier,1976,1996,ligier,Ligier / Prost,
+prost,1997,2001,ligier,Ligier / Prost,Prost bought Ligier
+team_lotus,1958,1994,lotus,Team Lotus,Engine variants (lotus-climax etc.) merged by name rule
+tomaso,1961,1970,de_tomaso,De Tomaso,Engine variants merged by name rule

@@ -1,0 +1,853 @@
+---
+title: "Does Changing the Rules Ever Change the Winner?"
+subtitle: "A data analysis of F1 regulation eras, 1958–2026"
+author: "Arsen Argandykov"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    number_sections: true
+    code_folding: show
+    theme: flatly
+    highlight: tango
+    df_print: paged
+params:
+  save_figures: false
+---
+
+```{css, echo=FALSE}
+.main-container { max-width: 1100px; }
+h1.title { font-weight: 800; }
+h3.subtitle { color: #555; }
+.callout { border-left: 5px solid #E10600; background: #fdf3f2; padding: 10px 16px; margin: 14px 0; border-radius: 4px; }
+.finding { border-left: 5px solid #1b7f5a; background: #eef8f3; padding: 10px 16px; margin: 14px 0; border-radius: 4px; }
+```
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.align = "center", fig.width = 9, fig.height = 5, dpi = 150)
+```
+
+
+# Introduction
+
+## Problem: does changing the rules actually change anything?
+
+Every few years Formula 1 throws away its technical rulebook. The official reason is always the same - **closer racing and a more open championship**. But look at what happened after the last three big rule changes:
+
+* **2014** (turbo-hybrid engines): Mercedes won 16 of 19 races, and then dominated for seven more years.
+* **2022** (ground-effect aerodynamics): Red Bull won 17 of 22 races, then 21 of 22 the year after.
+* **2026** (50% electric power, active aerodynamics, smaller cars): Mercedes has won 12 of the first 20 races and already has the title.
+
+So is a rule change a genuine *reset* that reshuffles the order of teams? Or is it a *rerun* that simply crowns a new dominant team? And even if the winner stays predictable, does the racing itself change?
+
+<div class="callout">
+**Data science questions**
+
+* **Q1.** Do major F1 regulation changes reshuffle the order of teams and make championships more balanced, or do they just hand dominance to a new team? Where does 2026 fit in this history?
+* **Q2.** Beyond who wins, did the 2026 regulations change the racing itself, with more position changes on track and a closer field, compared with 2022–2025 at the same circuits?
+</div>
+
+## Why it matters
+
+* The **FIA** (the governing body) spends years designing each new rulebook, and competitive balance is one of its stated goals. These questions test whether that goal is met.
+* **Teams** spend hundreds of millions on each new car. Knowing whether a reset is the best moment to jump ahead tells you when to invest.
+* **Fans and broadcasters** need unpredictability. A championship decided with four races to go is less valuable than one decided at the final race.
+
+## Challenges
+
+1. **Teams change names.** Today's Mercedes team was Tyrrell, BAR, Honda and Brawn before. To compare one season with the next, I built a *team lineage* table (Section 2.4).
+2. **Points systems changed many times** (a win was worth 8 points in 1958 and is worth 25 today). I re-score every race since 1958 with one consistent system (Section 2.5).
+3. **Overtakes are not recorded in the data.** I estimate them from lap-by-lap positions, removing pit stops, safety cars and the first lap (Section 4.1).
+4. **Which rule changes count as "major" is a judgement call**, and there are only 11 of them. I use permutation tests, which work with small samples, and I check how sensitive the results are to the list (Section 3.7).
+5. **The 2026 season is not finished.** It includes 20 of 23 races, up to the São Paulo GP on 8 November 2026.
+
+## Related work
+
+* **Mastromarco & Runkel (2009)** modelled rule changes in F1 from 1950 to 2005. They found that rule changes tend to improve competitive balance, at the cost of slower cars. This project tests that idea with the newer eras (2009, 2014, 2017, 2022, 2026) included.
+* **Bell et al. (2016)** used multilevel models on results from 1950 to 2014. They showed that team effects are much larger than driver effects, and that the gap has grown over time. This is why I analyse *teams* (constructors) rather than drivers.
+
+# Data
+
+## Setup
+
+```{r packages}
+# Packages
+pkgs <- c("dplyr", "tidyr", "readr", "stringr", "purrr", "forcats", "tibble",
+          "ggplot2", "scales", "ggrepel", "patchwork", "knitr", "kableExtra")
+missing_pkgs <- pkgs[!pkgs %in% rownames(installed.packages())]
+if (length(missing_pkgs) > 0) install.packages(missing_pkgs, repos = "https://cloud.r-project.org")
+invisible(lapply(pkgs, library, character.only = TRUE))
+
+set.seed(2026)  # makes the permutation tests reproducible
+
+# chart settings
+f1_red <- "#E10600"
+theme_f1 <- function() {
+  theme_minimal(base_size = 12) +
+    theme(plot.title = element_text(face = "bold", size = 14),
+          plot.subtitle = element_text(colour = "grey35"),
+          plot.caption = element_text(colour = "grey50", size = 8),
+          panel.grid.minor = element_blank(),
+          legend.position = "bottom")
+}
+theme_set(theme_f1())
+
+# Team colours, keyed by team *lineage* (see Section 2.4)
+team_cols <- c("Mercedes" = "#00A19C", "Red Bull" = "#3671C6", "Ferrari" = "#E8002D",
+               "McLaren" = "#FF8000", "Williams" = "#0B1F5C", "Aston Martin" = "#229971",
+               "Alpine" = "#FF87BC", "Racing Bulls" = "#8FB3FF", "Audi (Sauber)" = "#4CC24C",
+               "Haas" = "#B6BABD", "Cadillac" = "#1E1E1E", "Other" = "grey70")
+```
+
+## Sources
+
+```{r load-data}
+# Read raw data
+# Source: Jolpica F1 API, mirrored as CSV files by TracingInsights/RaceData on GitHub.
+# "\N" is how missing values are written in these files.
+read_f1 <- function(file, ...) {
+  read_csv(file.path("data", file), na = c("\\N", ""), show_col_types = FALSE, ...)
+}
+
+races        <- read_f1("races.csv")
+results      <- read_f1("results.csv",
+                        col_types = cols(time = "c", fastestLapTime = "c", .default = col_guess()))
+constructors <- read_f1("constructors.csv")
+drivers      <- read_f1("drivers.csv")
+qualifying   <- read_f1("qualifying.csv",
+                        col_types = cols(q1 = "c", q2 = "c", q3 = "c", .default = "d"))
+lap_times    <- read_f1("lap_times.csv")
+pit_stops    <- read_f1("pit_stops.csv", col_types = cols(time = "c", duration = "c", .default = col_guess()))
+safety_cars  <- read_f1("safety_cars.csv")
+vsc          <- read_f1("virtual_safety_cars.csv")
+lineage_tbl  <- read_f1("team_lineage.csv") # hand-built for this project
+```
+
+```{r data-overview}
+# Summary for each table
+tibble(
+  File = c("races.csv", "results.csv", "constructors.csv", "qualifying.csv",
+           "lap_times.csv", "pit_stops.csv", "safety_cars.csv / virtual_safety_cars.csv",
+           "team_lineage.csv (built by me)"),
+  Rows = c(nrow(races), nrow(results), nrow(constructors), nrow(qualifying),
+           nrow(lap_times), nrow(pit_stops), nrow(safety_cars) + nrow(vsc), nrow(lineage_tbl)),
+  `Used for` = c("Season, round, circuit and date of every Grand Prix",
+                 "Grid and finishing position of every car in every race",
+                 "Team names",
+                 "Qualifying lap times (field spread)",
+                 "Position of every car at the end of every lap (overtakes)",
+                 "Pit-stop laps (to exclude pit-stop position changes)",
+                 "Neutralised laps (to exclude safety-car periods)",
+                 "Linking renamed teams across seasons")
+) %>%
+  mutate(Rows = comma(Rows)) %>%
+  kable(caption = "Data used in this project") %>%
+  kable_styling(bootstrap_options = c("striped", "condensed"), full_width = FALSE)
+```
+
+## Cleaning
+
+```{r clean}
+# Keep only Grands Prix that have results (when this project was developing,
+# the 2026 calendar still had 3 races to run)
+# Start in 1958, the first year of the Constructors' Championship.
+# Remove the Indianapolis 500 (part of the World Championship 1950-60, but not a
+# real F1 race: almost no F1 teams took part and it never counted for constructors).
+gp <- races %>%
+  semi_join(results, by = "raceId") %>%
+  filter(year >= 1958, name != "Indianapolis 500") %>%
+  select(raceId, year, round, circuitId, name, date)
+
+last_race <- gp %>% slice_max(date, n = 1)
+cat("Seasons:", min(gp$year), "-", max(gp$year), "| Grands Prix:", nrow(gp),
+    "| Latest race in the data:", last_race$name, last_race$year, "(", format(last_race$date), ")\n")
+```
+
+## Team lineages: following a team through its name changes
+
+In the raw data, *Brawn* (2009) and *Mercedes* (2010) are different constructors, even though they are the same factory, staff and car. If I compared seasons by name, Mercedes would look like a brand-new team in 2010.
+
+I built `team_lineage.csv` by hand from team histories. It links each constructor name and year range to a **lineage** (the continuous team behind the names). Any constructor not in the table is matched by its chassis name, so that *Lotus-Climax* and *Lotus-Ford* both count as Lotus.
+
+```{r lineage}
+# 1) Attach the year to every result and look up the constructor reference name
+res <- results %>%
+  inner_join(gp, by = "raceId") %>%
+  left_join(constructors %>% select(constructorId, constructorRef, team_name = name),
+            by = "constructorId")
+
+# 2) Join the hand-built lineage table, but only where the year is inside the given range
+# (e.g. "renault" means the Enstone team only in 2002-11 and 2016-20)
+lineage_match <- res %>%
+  select(resultId, constructorRef, year) %>%
+  inner_join(lineage_tbl %>% select(constructorRef, from_year, to_year, lineage),
+             by = "constructorRef", relationship = "many-to-many") %>%
+  filter(year >= from_year, year <= to_year) %>%
+  distinct(resultId, lineage)
+
+# 3) Everything else: use the chassis part of the name ("lotus-climax" -> "lotus")
+res <- res %>%
+  left_join(lineage_match, by = "resultId") %>%
+  mutate(lineage = coalesce(lineage, str_remove(constructorRef, "-.*$")))
+
+# Readable current names for today's teams (used in charts)
+current_name <- c(brackley = "Mercedes", milton_keynes = "Red Bull", ferrari = "Ferrari",
+                  mclaren = "McLaren", williams = "Williams", silverstone = "Aston Martin",
+                  enstone = "Alpine", faenza = "Racing Bulls", hinwil = "Audi (Sauber)",
+                  haas = "Haas", cadillac = "Cadillac")
+
+lineage_tbl %>%
+  distinct(lineage, lineage_label) %>%
+  filter(lineage %in% names(current_name)) %>%
+  mutate(`Team in 2026` = current_name[lineage]) %>%
+  select(`Team in 2026`, `Names used over time` = lineage_label) %>%
+  kable(caption = "Examples from the hand-built lineage table") %>%
+  kable_styling(bootstrap_options = c("striped", "condensed"), full_width = FALSE)
+```
+
+## One consistent points system for 1958–2026
+
+Points rules changed many times. For example, only the best result per team counted in some years, and points went to the top 5, 6, 8 or 10 finishers in different eras. To compare dominance fairly, I **re-score every race with today's system** (25-18-15-12-10-8-6-4-2-1 for the top 10, counting both cars of a team). Because each race hands out the same total, a team's **share of points** in a season means the same thing in 1962 as in 2026.
+
+```{r rescore}
+points_scale <- c(25, 18, 15, 12, 10, 8, 6, 4, 2, 1)
+
+res <- res %>%
+  mutate(pts_const = if_else(!is.na(position) & position <= 10,
+                             points_scale[pmin(position, 10)], 0))
+
+# Season totals per team lineage
+team_season <- res %>%
+  group_by(year, lineage) %>%
+  summarise(points = sum(pts_const),
+            wins   = sum(position == 1, na.rm = TRUE),
+            # name actually used that year = the team's best-scoring entry name
+            team_name = team_name[which.max(pts_const)],
+            .groups = "drop") %>%
+  group_by(year) %>%
+  mutate(share = points / sum(points),
+         rank  = rank(-points, ties.method = "average")) %>%
+  ungroup()
+
+head(team_season %>% filter(year == 2026) %>% arrange(rank), 5)
+```
+
+# Q1: Do rule changes reshuffle the order of teams?
+
+## Defining the major rule changes
+
+I use 11 widely recognised **major technical resets** from 1958 to 2026. Each one changed the engine formula or the basic aerodynamic concept of the cars.
+
+```{r resets}
+resets <- tribble(
+  ~year, ~change,
+  1961, "1.5-litre engine formula",
+  1966, "3.0-litre engine formula",
+  1983, "Ground-effect banned: flat-bottom cars",
+  1989, "Turbo engines banned (3.5-litre non-turbo)",
+  1995, "Engine size cut to 3.0 litres",
+  1998, "Narrower cars and grooved tyres",
+  2009, "Aero overhaul, slick tyres, first hybrid boost (KERS)",
+  2014, "1.6-litre V6 turbo-hybrid power units",
+  2017, "Wider cars, bigger tyres, more downforce",
+  2022, "Return of ground-effect aerodynamics",
+  2026, "~50% electric power, active aero, smaller cars"
+)
+kable(resets, col.names = c("Season", "What changed")) %>%
+  kable_styling(bootstrap_options = c("striped", "condensed"), full_width = FALSE)
+```
+
+## Measuring balance and reshuffling
+
+For every season I calculate:
+
+| Metric | What it means |
+|---|---|
+| **Top-team points share** | Share of all points scored by the best team. Higher = more dominance. |
+| **Top-team win share** | Share of races won by the best team. |
+| **HHI** | Herfindahl–Hirschman index: sum of squared points shares. A standard concentration measure from economics. Higher = points concentrated in fewer teams. |
+| **Champion changed?** | Is the best team different from last season's best team? |
+| **Reshuffle index** | 1 − Spearman rank correlation between this season's and last season's team order (teams present in both seasons). 0 = same order as last year; higher = more shuffled. |
+
+```{r season-metrics}
+# Spearman correlation of the team order between season y and season y-1
+order_correlation <- function(y) {
+  now  <- team_season %>% filter(year == y)
+  prev <- team_season %>% filter(year == y - 1)
+  both <- inner_join(now, prev, by = "lineage", suffix = c("_now", "_prev"))
+  if (nrow(both) < 5) return(NA_real_)                       # too few teams to compare
+  cor(both$points_now, both$points_prev, method = "spearman")
+}
+
+n_races <- gp %>% count(year, name = "races")
+
+season <- team_season %>%
+  group_by(year) %>%
+  summarise(top_lineage   = lineage[which.max(points)],
+            top_team      = team_name[which.max(points)],
+            top_share     = max(share),
+            top_wins      = wins[which.max(points)],
+            hhi           = sum(share^2),
+            winning_teams = sum(wins > 0),
+            .groups = "drop") %>%
+  left_join(n_races, by = "year") %>%
+  mutate(top_win_share  = top_wins / races,
+         rho            = map_dbl(year, order_correlation),
+         reshuffle      = 1 - rho,
+         champ_changed  = top_lineage != lag(top_lineage),
+         reset          = year %in% resets$year,
+         # years since the most recent reset (0 = the reset season itself)
+         last_reset     = map_dbl(year, ~ suppressWarnings(max(resets$year[resets$year <= .x]))),
+         years_since    = ifelse(is.finite(last_reset), year - last_reset, NA),
+         team_label     = coalesce(current_name[top_lineage], top_team))
+
+season %>% filter(year >= 2020) %>%
+  transmute(Season = year, `Top team` = top_team, `Points share` = percent(top_share, 1),
+            `Win share` = percent(top_win_share, 1), `Reshuffle index` = round(reshuffle, 2),
+            `Champion changed` = champ_changed) %>%
+  kable(caption = "Recent seasons (2026 = first 20 races)") %>%
+  kable_styling(bootstrap_options = c("striped", "condensed"), full_width = FALSE)
+```
+
+## 68 years of dominance at a glance
+
+```{r fig-dominance, fig.height=5.5}
+reset_rects <- resets %>% mutate(xmin = year - 0.5, xmax = year + 0.5)
+
+p_dominance <- ggplot(season, aes(year, top_share)) +
+  geom_rect(data = reset_rects, aes(xmin = xmin, xmax = xmax, ymin = -Inf, ymax = Inf),
+            inherit.aes = FALSE, fill = f1_red, alpha = 0.15) +
+  geom_line(colour = "grey40") +
+  geom_point(aes(colour = ifelse(team_label %in% names(team_cols), team_label, "Other")),
+             size = 2.4) +
+  geom_text_repel(data = season %>% filter(reset),
+                  aes(label = paste0(year, "\n", top_team)),
+                  size = 3, nudge_y = 0.06, segment.colour = "grey60", min.segment.length = 0) +
+  scale_colour_manual(values = team_cols, name = "Top team") +
+  scale_y_continuous(labels = percent, limits = c(0.15, 0.55)) +
+  scale_x_continuous(breaks = seq(1960, 2025, 5)) +
+  labs(title = "How dominant was the best team each season?",
+       subtitle = "Share of all points scored by the season's top team (same points system for every year)\nRed bands = major rule changes",
+       x = NULL, y = "Top-team points share",
+       caption = "Data: Jolpica F1 API via TracingInsights/RaceData. 2026 = first 20 races.") +
+  guides(colour = guide_legend(nrow = 2))
+p_dominance
+```
+
+The chart shows **dominance comes in waves**. Long stretches of one team on top (McLaren in 1988–91, Ferrari in 2000–04, Red Bull in 2010–13, Mercedes in 2014–20, Red Bull in 2022–23) usually *start* at or near a red band.
+
+## Test 1: Is the order reshuffled more in rule-change seasons?
+
+```{r fig-reshuffle, fig.height=4.8}
+p_reshuffle <- season %>% filter(!is.na(reshuffle)) %>%
+  ggplot(aes(year, reshuffle, fill = reset)) +
+  geom_col(width = 0.8) +
+  geom_hline(yintercept = mean(season$reshuffle[!season$reset], na.rm = TRUE),
+             linetype = "dashed", colour = "grey30") +
+  annotate("label", x = 2001, y = 1.1, label = "dashed line = average in normal seasons",
+           hjust = 0, size = 3.2, colour = "grey30", fill = "white", label.size = 0) +
+  scale_fill_manual(values = c(`FALSE` = "grey70", `TRUE` = f1_red),
+                    labels = c("Normal season", "Rule-change season"), name = NULL) +
+  scale_x_continuous(breaks = seq(1960, 2025, 5)) +
+  labs(title = "How much did the order of teams change from the season before?",
+       subtitle = "Reshuffle index = 1 − rank correlation with last season's team order",
+       x = NULL, y = "Reshuffle index")
+p_reshuffle
+```
+
+I use a **permutation test**: if rule changes made no difference, then "reset" is just a random label. I shuffle the label across seasons 10,000 times and see how often a difference as big as the real one appears by chance.
+
+```{r perm-test}
+# Generic one-sided permutation test: is the mean of `x` higher in group `g` == TRUE?
+perm_test <- function(x, g, n_perm = 10000) {
+  ok  <- !is.na(x)
+  x   <- x[ok]; g <- g[ok]
+  obs <- mean(x[g]) - mean(x[!g])
+  null <- replicate(n_perm, { s <- sample(g); mean(x[s]) - mean(x[!s]) })
+  list(observed = obs, null = null, p_value = mean(null >= obs))
+}
+
+pt_reshuffle <- perm_test(season$reshuffle, season$reset)
+pt_share     <- perm_test(season$top_share, season$reset)
+pt_hhi       <- perm_test(season$hhi,       season$reset)
+
+tibble(Metric = c("Reshuffle index", "Top-team points share", "HHI (concentration)"),
+       `Normal seasons` = c(mean(season$reshuffle[!season$reset], na.rm = TRUE),
+                            mean(season$top_share[!season$reset]), mean(season$hhi[!season$reset])),
+       `Rule-change seasons` = c(mean(season$reshuffle[season$reset], na.rm = TRUE),
+                                 mean(season$top_share[season$reset]), mean(season$hhi[season$reset])),
+       `Permutation p-value (one-sided)` = c(pt_reshuffle$p_value, pt_share$p_value, pt_hhi$p_value)) %>%
+  mutate(across(2:3, ~ round(.x, 3))) %>%
+  kable(caption = "Rule-change seasons vs normal seasons") %>%
+  kable_styling(bootstrap_options = c("striped", "condensed"), full_width = FALSE)
+```
+
+```{r fig-perm, fig.height=3.4}
+p_perm <- ggplot(tibble(null = pt_reshuffle$null), aes(null)) +
+  geom_histogram(bins = 50, fill = "grey75", colour = "white") +
+  geom_vline(xintercept = pt_reshuffle$observed, colour = f1_red, linewidth = 1) +
+  annotate("text", x = pt_reshuffle$observed, y = Inf, vjust = 1.5, hjust = -0.05,
+           label = paste0("real difference\np = ", round(pt_reshuffle$p_value, 3)),
+           colour = f1_red, size = 3.5) +
+  labs(title = "Permutation test: difference in reshuffle index",
+       subtitle = "Grey = differences produced by randomly labelling 11 seasons as 'rule changes'",
+       x = "Reset seasons minus normal seasons (mean reshuffle index)", y = "Count")
+p_perm
+```
+
+## Test 2: Does the champion change?
+
+A simpler question: in how many seasons was the best team **different** from the year before?
+
+```{r champ-change}
+cc_tab <- season %>% filter(!is.na(champ_changed)) %>%
+  mutate(Season = if_else(reset, "Rule-change season", "Normal season"),
+         Champion = if_else(champ_changed, "New top team", "Same top team")) %>%
+  count(Season, Champion) %>%
+  pivot_wider(names_from = Champion, values_from = n) %>%
+  mutate(`% new top team` = percent(`New top team` / (`New top team` + `Same top team`), 1))
+
+kable(cc_tab, caption = "Did the top team change from the previous season?") %>%
+  kable_styling(bootstrap_options = c("striped", "condensed"), full_width = FALSE)
+
+# Fisher's exact test (good for small counts): are new top teams more likely after rule changes?
+ft <- season %>% filter(!is.na(champ_changed)) %>%
+  with(fisher.test(table(reset, champ_changed), alternative = "greater"))
+cat("Fisher's exact test, one-sided p =", round(ft$p.value, 3),
+    "| odds ratio =", round(ft$estimate, 2), "\n")
+```
+
+## The dominance cycle
+
+If rule changes create new dominant teams, what happens *after* the reset? I group seasons by **how many years have passed since the last rule change**.
+
+```{r fig-cycle, fig.height=4.5}
+cycle <- season %>% filter(!is.na(years_since)) %>%
+  mutate(phase = case_when(years_since == 0 ~ "Reset\nseason",
+                           years_since == 1 ~ "1 year\nafter",
+                           years_since == 2 ~ "2 years\nafter",
+                           years_since <= 4 ~ "3-4 years\nafter",
+                           TRUE             ~ "5+ years\nafter"),
+         phase = factor(phase, levels = c("Reset\nseason", "1 year\nafter", "2 years\nafter",
+                                          "3-4 years\nafter", "5+ years\nafter")))
+
+p_cycle_share <- ggplot(cycle, aes(phase, top_win_share)) +
+  geom_boxplot(fill = "grey90", outlier.shape = NA) +
+  geom_jitter(width = 0.15, alpha = 0.6, colour = "grey30") +
+  geom_point(data = cycle %>% filter(year == 2026), colour = f1_red, size = 4) +
+  annotate("text", x = 1.3, y = season$top_win_share[season$year == 2026], label = "2026",
+           colour = f1_red, fontface = "bold") +
+  scale_y_continuous(labels = percent) +
+  labs(title = "Share of races won by the top team", x = NULL, y = NULL)
+
+p_cycle_change <- cycle %>% filter(!is.na(champ_changed)) %>%
+  group_by(phase) %>% summarise(p = mean(champ_changed), n = n()) %>%
+  ggplot(aes(phase, p)) +
+  geom_col(fill = c(f1_red, rep("grey65", 4))) +
+  geom_text(aes(label = paste0(percent(p, 1), "\n(n=", n, ")")), vjust = -0.2, size = 3.2) +
+  scale_y_continuous(labels = percent, limits = c(0, 1)) +
+  labs(title = "Chance of a new top team", x = NULL, y = NULL)
+
+p_cycle <- p_cycle_change + p_cycle_share +
+  plot_annotation(title = "The dominance cycle: a new top team usually appears at the reset, then holds on for a few years",
+                  theme = theme(plot.title = element_text(face = "bold", size = 14)))
+p_cycle
+```
+
+Two patterns stand out. First, the chance of a new top team is highest in the reset season and drops to about one in three in the 2–4 years after, so a team that gets the new rules right usually stays on top. Second, the "5+ years" group is also volatile. Most of those seasons come from the 1970s, a long period without a major reset on my list, when many small teams and frequent minor rule tweaks kept the order changing.
+
+## Sensitivity check: does my list of rule changes matter?
+
+Some resets on my list were smaller than others. I re-run the tests after (a) dropping the two smallest changes (1995 engine size and 2017 wider cars), and (b) keeping only the modern era (since 1980).
+
+```{r sensitivity}
+run_tests <- function(reset_years, from_year = 1958) {
+  s <- season %>% filter(year >= from_year) %>% mutate(r = year %in% reset_years)
+  cc <- s %>% filter(!is.na(champ_changed))
+  tibble(`Reset seasons` = sum(s$r),
+         `New top team: resets` = percent(mean(cc$champ_changed[cc$r]), 1),
+         `New top team: normal` = percent(mean(cc$champ_changed[!cc$r]), 1),
+         `Fisher p` = round(fisher.test(table(cc$r, cc$champ_changed), alternative = "greater")$p.value, 3),
+         `Reshuffle p` = round(perm_test(s$reshuffle, s$r, 5000)$p_value, 3))
+}
+bind_rows(
+  run_tests(resets$year) %>% mutate(Version = "All 11 resets, 1958-2026"),
+  run_tests(setdiff(resets$year, c(1995, 2017))) %>% mutate(Version = "Without 1995 and 2017"),
+  run_tests(resets$year, from_year = 1980) %>% mutate(Version = "Modern era only (1980-2026)")
+) %>% relocate(Version) %>%
+  kable(caption = "Sensitivity of Q1 results") %>%
+  kable_styling(bootstrap_options = c("striped", "condensed"), full_width = FALSE)
+```
+
+## Where does 2026 fit?
+
+```{r fig-bump, fig.height=6}
+modern <- team_season %>%
+  filter(year >= 2009, lineage %in% names(current_name)) %>%
+  mutate(team = current_name[lineage]) %>%
+  group_by(year) %>% mutate(rank = rank(-points, ties.method = "first")) %>% ungroup()
+
+p_bump <- ggplot(modern, aes(year, rank, colour = team, group = team)) +
+  geom_vline(xintercept = c(2009, 2014, 2017, 2022, 2026), colour = f1_red, alpha = 0.3, linewidth = 4) +
+  geom_line(linewidth = 1.1) +
+  geom_point(size = 2.6) +
+  geom_text(data = modern %>% filter(year == max(year)), aes(label = team),
+            hjust = -0.15, size = 3.4, fontface = "bold") +
+  scale_y_reverse(breaks = 1:11) +
+  scale_x_continuous(breaks = 2009:2026, limits = c(2009, 2028.5)) +
+  scale_colour_manual(values = team_cols, guide = "none") +
+  labs(title = "Today's 11 teams: championship order since 2009",
+       subtitle = "Rank by points (constant points system). Each line follows one team through its name changes.\nRed bands = rule changes",
+       x = NULL, y = "Rank") +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5))
+p_bump
+```
+
+```{r reset-table}
+season %>%
+  mutate(prev_top = lag(top_team)) %>%
+  filter(reset) %>%
+  left_join(resets, by = "year") %>%
+  transmute(Season = year, `Rule change` = change, `Top team before` = prev_top,
+            `Top team after` = top_team, `New top team?` = if_else(champ_changed, "Yes", "No"),
+            `Races won by top team` = paste0(top_wins, "/", races),
+            `Reshuffle index` = round(reshuffle, 2)) %>%
+  kable(caption = "Every major rule change since 1958") %>%
+  kable_styling(bootstrap_options = c("striped", "condensed"), full_width = TRUE) %>%
+  row_spec(nrow(resets), bold = TRUE, background = "#fdf3f2")
+```
+
+```{r q1-summary-numbers, include=FALSE}
+# Numbers quoted in the text below
+s26 <- season %>% filter(year == 2026)
+pct_rank_26 <- mean(season$reshuffle <= s26$reshuffle, na.rm = TRUE)
+cc_reset  <- mean(season$champ_changed[season$reset], na.rm = TRUE)
+cc_normal <- mean(season$champ_changed[!season$reset], na.rm = TRUE)
+```
+
+<div class="finding">
+**Answer to Q1.** Rule changes **do** change the winner, but they rarely make the championship more balanced.
+
+* After a major reset, the top team changed in **`r percent(cc_reset, 1)`** of cases, against **`r percent(cc_normal, 1)`** in normal seasons (Fisher's exact test, one-sided p = `r round(ft$p.value, 3)`).
+* The order of teams is reshuffled somewhat more in reset seasons, but the difference is modest (permutation p = `r round(pt_reshuffle$p_value, 3)`). Big shake-ups like 2009 (Brawn) are the exception.
+* Dominance does **not** fall after a reset: the top team's share of points is about as high as in other seasons (p = `r round(pt_share$p_value, 3)`). The typical pattern is a *new* dominant team, not a closer fight.
+* **2026 fits the pattern.** The top team changed (McLaren → Mercedes), Mercedes won `r s26$top_wins` of `r s26$races` races, and the team order was more shuffled than in `r percent(pct_rank_26, 1)` of all seasons since 1959.
+</div>
+
+With only 11 reset seasons, none of these p-values falls below 0.05. The evidence is suggestive rather than conclusive.
+
+# Q2: Did the 2026 rules change the racing itself?
+
+## Counting overtakes from lap data
+
+The data has every car's **position at the end of every lap**. If car A is behind car B at the end of lap 9 and ahead at the end of lap 10, A has passed B. But not every position change is an overtake, so I remove the ones that are not:
+
+* **Lap 1** (start chaos and grid penalties): I start counting from lap 2.
+* **Pit stops**: if either car pitted on that lap or the lap before, the swap does not count.
+* **Safety car and virtual safety car laps**: no overtaking is allowed, and position changes there come from pit stops.
+* **Lapped cars** do not create false swaps, because the data stores *race position*, not track position.
+
+For each lap I count the number of pairs of cars whose order flipped. This is the number of *inversions* between two rankings (the same idea as Kendall's tau).
+
+```{r overtakes}
+# Seasons for the comparison: 2018-2025 for context, 2022-2025 = same-circuit baseline
+q2_races <- gp %>% filter(year >= 2018) %>% semi_join(lap_times, by = "raceId") %>%
+  mutate(race_label = paste(year, name))
+
+# Laps run under safety car or virtual safety car, per race
+max_lap <- lap_times %>% group_by(raceId) %>% summarise(max_lap = max(lap))
+neutral_laps <- bind_rows(safety_cars %>% select(Race, Deployed, Retreated),
+                          vsc %>% select(Race, Deployed, Retreated)) %>%
+  inner_join(q2_races %>% select(race_label, raceId), by = c("Race" = "race_label")) %>%
+  left_join(max_lap, by = "raceId") %>%
+  mutate(Retreated = coalesce(Retreated, max_lap)) %>% # race finished behind the safety car
+  mutate(lap = map2(Deployed, Retreated, seq)) %>%
+  select(raceId, lap) %>% unnest(lap) %>% distinct()
+
+# A car is affected by a pit stop on its in-lap and on the following out-lap
+pit_affected <- pit_stops %>% semi_join(q2_races, by = "raceId") %>%
+  select(raceId, driverId, lap) %>%
+  bind_rows(mutate(., lap = lap + 1)) %>% distinct() %>% mutate(pitted = TRUE)
+
+# Position at the end of the previous lap for each car, keeping only "clean" laps
+clean <- lap_times %>% semi_join(q2_races, by = "raceId") %>%
+  select(raceId, driverId, lap, position) %>%
+  arrange(raceId, driverId, lap) %>%
+  group_by(raceId, driverId) %>% mutate(prev_position = lag(position)) %>% ungroup() %>%
+  filter(lap >= 2, !is.na(prev_position)) %>%
+  left_join(pit_affected, by = c("raceId", "driverId", "lap")) %>%
+  filter(is.na(pitted)) %>%
+  anti_join(neutral_laps, by = c("raceId", "lap"))
+
+# For every car on a lap: how many cars did it pass? (was behind them, now ahead)
+passes_made <- function(prev, now) {
+  map_int(seq_along(prev), ~ sum(prev[.x] > prev & now[.x] < now))
+}
+driver_laps <- clean %>%
+  group_by(raceId, lap) %>%
+  mutate(passes = passes_made(prev_position, position)) %>%
+  ungroup()
+
+race_passes <- driver_laps %>%
+  group_by(raceId) %>%
+  summarise(passes = sum(passes), green_laps = n_distinct(lap)) %>%
+  left_join(q2_races %>% select(raceId, year, name, circuitId), by = "raceId") %>%
+  mutate(era = case_when(year == 2026 ~ "2026 rules",
+                         year >= 2022 ~ "2022-25 ground-effect cars",
+                         TRUE ~ "2018-21"))
+
+race_passes %>% group_by(Season = year) %>%
+  summarise(Races = n(), `Mean passes per race` = round(mean(passes), 1),
+            `Median` = median(passes), `Passes per green-flag lap` = round(sum(passes) / sum(green_laps), 2)) %>%
+  kable(caption = "Estimated on-track overtakes (green-flag laps only)") %>%
+  kable_styling(bootstrap_options = c("striped", "condensed"), full_width = FALSE) %>%
+  row_spec(9, bold = TRUE, background = "#fdf3f2")
+```
+
+My counts are lower than the "120 overtakes" quoted by some media for the 2026 Australian GP. That is expected: I only count swaps that last until the timing line, and I drop the start, pit stops and safety-car periods. What matters is that the method is **identical for every season**, so the comparison is fair.
+
+### Example: the 2026 São Paulo Grand Prix
+
+```{r fig-lapchart, fig.height=5}
+brazil <- q2_races %>% filter(year == 2026, str_detect(name, "Brazil"))
+lap_chart <- lap_times %>% filter(raceId == brazil$raceId) %>%
+  select(driverId, lap, position) %>%
+  # add the starting grid as "lap 0" (pit-lane starters, grid = 0, go to the back)
+  bind_rows(res %>% filter(raceId == brazil$raceId) %>%
+              mutate(lap = 0, position = if_else(grid == 0, max(grid) + 1, grid)) %>%
+              select(driverId, lap, position)) %>%
+  left_join(drivers %>% select(driverId, code), by = "driverId")
+focus <- c("VER", "NOR")
+p_lapchart <- ggplot(lap_chart, aes(lap, position, group = code)) +
+  geom_line(data = lap_chart %>% filter(!code %in% focus), colour = "grey80") +
+  geom_line(data = lap_chart %>% filter(code %in% focus), aes(colour = code), linewidth = 1.3) +
+  geom_text(data = lap_chart %>% filter(code %in% focus) %>% group_by(code) %>% slice_max(lap),
+            aes(label = code, colour = code), hjust = -0.3, fontface = "bold") +
+  scale_y_reverse(breaks = c(1, 5, 10, 15, 20)) +
+  scale_colour_manual(values = c(VER = "#3671C6", NOR = "#FF8000"), guide = "none") +
+  labs(title = "2026 Sao Paulo GP: Verstappen from 21st on the grid to 2nd",
+       subtitle = "Each line is one car's position at the end of every lap",
+       x = "Lap", y = "Position")
+p_lapchart
+```
+
+## Were there more overtakes in 2026?
+
+```{r fig-passes-season, fig.height=4.6}
+p_passes <- ggplot(race_passes, aes(factor(year), passes, fill = era)) +
+  geom_boxplot(outlier.shape = NA, alpha = 0.85) +
+  geom_jitter(width = 0.15, size = 1, alpha = 0.5) +
+  stat_summary(fun = mean, geom = "point", shape = 23, size = 3, fill = "white") +
+  scale_fill_manual(values = c("2018-21" = "grey80", "2022-25 ground-effect cars" = "#9ecae1",
+                               "2026 rules" = f1_red), name = NULL) +
+  labs(title = "On-track overtakes per race, 2018-2026",
+       subtitle = "Green-flag laps only; diamond = season mean",
+       x = NULL, y = "Overtakes per race")
+p_passes
+```
+
+Season averages hide an important problem: the calendar changes. 2026 has new venues (Madrid, and Sepang hosting the relocated Bahrain GP) and is missing others. So the main test compares **the same circuit**: 2026 against that circuit's average in 2022–2025.
+
+```{r fig-paired, fig.height=6}
+baseline <- race_passes %>% filter(year %in% 2022:2025) %>%
+  group_by(circuitId) %>% summarise(baseline = mean(passes), n_base = n())
+paired <- race_passes %>% filter(year == 2026) %>%
+  inner_join(baseline, by = "circuitId") %>%
+  mutate(diff = passes - baseline,
+         gp = str_remove(name, " Grand Prix"),
+         gp = fct_reorder(gp, diff))
+
+p_paired <- ggplot(paired, aes(y = gp)) +
+  geom_segment(aes(x = baseline, xend = passes, yend = gp), colour = "grey60") +
+  geom_point(aes(x = baseline), colour = "#9ecae1", size = 3) +
+  geom_point(aes(x = passes), colour = f1_red, size = 3) +
+  labs(title = "Same circuit, new rules: overtakes in 2026 vs the 2022-25 average",
+       subtitle = "Blue = 2022-25 average at that circuit, red = 2026",
+       x = "Overtakes per race (green-flag laps)", y = NULL)
+p_paired
+
+# Sign-flip permutation test for paired data: if the rules made no difference,
+# each circuit's difference is equally likely to be positive or negative
+obs_diff <- mean(paired$diff)
+null_diff <- replicate(10000, mean(paired$diff * sample(c(-1, 1), nrow(paired), replace = TRUE)))
+p_signflip <- mean(null_diff >= obs_diff)
+
+wt <- wilcox.test(paired$passes, paired$baseline, paired = TRUE, exact = FALSE)
+
+# Regression with circuit fixed effects using every race 2022-2026 (more data, same idea)
+fe_model <- lm(passes ~ I(year == 2026) + factor(circuitId), data = race_passes %>% filter(year >= 2022))
+fe <- summary(fe_model)$coefficients[2, ]
+
+tibble(Test = c("Mean change per race (paired circuits)", "Sign-flip permutation test (one-sided)",
+                "Wilcoxon signed-rank test (two-sided)", "Regression with circuit fixed effects"),
+       Result = c(sprintf("%+.1f overtakes (%+.0f%%), %d of %d circuits up",
+                          obs_diff, 100 * obs_diff / mean(paired$baseline), sum(paired$diff > 0), nrow(paired)),
+                  sprintf("p = %.3f", p_signflip),
+                  sprintf("p = %.3f", wt$p.value),
+                  sprintf("%+.1f overtakes per race (SE %.1f), p = %.3f", fe[1], fe[2], fe[4]))) %>%
+  kable(caption = "Did 2026 bring more overtakes than 2022-25 at the same circuits?") %>%
+  kable_styling(bootstrap_options = c("striped", "condensed"), full_width = FALSE)
+```
+
+## Is the field closer together?
+
+I measure the gap between cars using **Q1 qualifying**, the only session where every car runs, all at the same time and on the same track. For each race I take each team's best Q1 lap and compute:
+
+* the **gap from the fastest team to the median team**, which is robust to one very slow new team, and
+* the **gap from the fastest to the slowest team** (the full spread).
+
+```{r field-spread}
+to_seconds <- function(x) {
+  ok <- !is.na(x) & str_detect(x, "^\\d+:\\d+\\.\\d+$")
+  out <- rep(NA_real_, length(x))
+  parts <- str_split_fixed(x[ok], ":", 2)
+  out[ok] <- as.numeric(parts[, 1]) * 60 + as.numeric(parts[, 2])
+  out
+}
+
+spread <- qualifying %>%
+  inner_join(gp %>% select(raceId, year), by = "raceId") %>%
+  filter(year >= 2006) %>%                            # knockout qualifying with Q1 since 2006
+  mutate(q1_sec = to_seconds(q1)) %>%
+  filter(!is.na(q1_sec)) %>%
+  group_by(raceId, year, constructorId) %>% summarise(best = min(q1_sec), .groups = "drop") %>%
+  group_by(raceId, year) %>% filter(n() >= 8) %>%
+  summarise(median_gap = (median(best) - min(best)) / min(best) * 100,
+            full_gap   = (max(best) - min(best)) / min(best) * 100, .groups = "drop")
+
+spread_season <- spread %>% group_by(year) %>%
+  summarise(`Fastest to median team` = median(median_gap),
+            `Fastest to slowest team` = median(full_gap)) %>%
+  pivot_longer(-year, names_to = "measure", values_to = "gap")
+
+p_spread <- ggplot(spread_season, aes(year, gap, colour = measure)) +
+  geom_vline(xintercept = c(2009, 2014, 2017, 2022, 2026), colour = f1_red, alpha = 0.25, linewidth = 4) +
+  geom_line(linewidth = 1) + geom_point(size = 2) +
+  scale_colour_manual(values = c("Fastest to median team" = "grey15", "Fastest to slowest team" = "grey60"),
+                      name = NULL) +
+  scale_x_continuous(breaks = seq(2006, 2026, 2)) +
+  labs(title = "Stable rules close the gap between teams; resets usually open it again",
+       subtitle = "Season median of the Q1 qualifying gap (% of the fastest team's lap time). Red bands = rule changes.",
+       x = NULL, y = "Gap to fastest team (%)")
+p_spread
+
+gap_25 <- spread_season %>% filter(year == 2025, measure == "Fastest to median team") %>% pull(gap)
+gap_26 <- spread_season %>% filter(year == 2026, measure == "Fastest to median team") %>% pull(gap)
+```
+
+In 2025, after four years of the same rules, the median team was only **`r round(gap_25, 2)`%** off the fastest team in Q1. In 2026 that gap grew to **`r round(gap_26, 2)`%** (about `r percent(gap_26 / gap_25 - 1)` wider), a jump also seen in 2014 and 2022. The exception is 2009, when the field was unusually close. The *full* spread (fastest to slowest) widened even more, partly because a new team (Cadillac) joined in 2026, just as three new teams did in 2010.
+
+## Does the starting grid still decide the result?
+
+Another way to look at racing: how closely the finishing order follows the starting grid. I compute the Spearman correlation between grid and finish for the classified finishers of each race. Lower = more changes during the race.
+
+```{r fig-grid, fig.height=4.2}
+grid_finish <- res %>%
+  filter(!is.na(position), grid > 0, year >= 2010) %>%
+  group_by(raceId, year) %>%
+  filter(n() >= 6) %>%
+  summarise(rho = cor(grid, position, method = "spearman"), .groups = "drop")
+
+p_grid <- grid_finish %>% group_by(year) %>%
+  summarise(mean_rho = mean(rho), se = sd(rho) / sqrt(n())) %>%
+  ggplot(aes(year, mean_rho)) +
+  geom_vline(xintercept = c(2014, 2017, 2022, 2026), colour = f1_red, alpha = 0.25, linewidth = 4) +
+  geom_errorbar(aes(ymin = mean_rho - 1.96 * se, ymax = mean_rho + 1.96 * se), width = 0.3, colour = "grey50") +
+  geom_point(size = 2.5) + geom_line() +
+  scale_x_continuous(breaks = 2010:2026) +
+  labs(title = "How closely does the finish follow the starting grid?",
+       subtitle = "Mean Spearman correlation between grid and finishing position (95% CI)",
+       x = NULL, y = "Grid-finish correlation") +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5))
+p_grid
+
+grid_by_year <- grid_finish %>% group_by(year) %>% summarise(mean_rho = mean(rho))
+```
+
+The grid–finish correlation in 2026 (`r round(grid_by_year$mean_rho[grid_by_year$year == 2026], 2)`) is the lowest since 2010, but about the same as 2025 (`r round(grid_by_year$mean_rho[grid_by_year$year == 2025], 2)`). So results are less predictable from the grid, but this trend had started before the new rules. This measure also includes retirements and strategy, not just overtaking.
+
+## Who overtook the most in 2026?
+
+```{r fig-drivers, fig.height=4.6}
+top_overtakers <- driver_laps %>%
+  inner_join(q2_races %>% filter(year == 2026) %>% select(raceId), by = "raceId") %>%
+  group_by(driverId) %>% summarise(passes = sum(passes)) %>%
+  left_join(drivers %>% select(driverId, forename, surname), by = "driverId") %>%
+  mutate(driver = paste(forename, surname)) %>%
+  slice_max(passes, n = 10) %>%
+  mutate(driver = fct_reorder(driver, passes))
+
+p_drivers <- ggplot(top_overtakers, aes(passes, driver)) +
+  geom_col(fill = f1_red) +
+  geom_text(aes(label = passes), hjust = -0.2, size = 3.5) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.1))) +
+  labs(title = "Most on-track overtakes in 2026 (first 20 races)",
+       subtitle = "Green-flag laps only, pit-stop swaps excluded", x = "Overtakes", y = NULL)
+p_drivers
+```
+
+<div class="finding">
+**Answer to Q2.** The racing did change, but less dramatically than the headlines suggest.
+
+* At the same circuits, 2026 races had on average **`r sprintf("%+.1f", obs_diff)` more overtakes** than the 2022–25 average (`r sprintf("%+.0f%%", 100 * obs_diff / mean(paired$baseline))`), with `r sum(paired$diff > 0)` of `r nrow(paired)` circuits up. Every method points the same way, but the evidence is moderate: the one-sided sign-flip test gives p = `r round(p_signflip, 3)`, while the two-sided Wilcoxon test (p = `r round(wt$p.value, 3)`) and the fixed-effects regression (p = `r round(fe[4], 3)`) do not reach 0.05. Races vary a lot, and one race (Monza: `r paired$passes[str_detect(paired$name, 'Italian')]` overtakes) pulls the mean up.
+* The field is **less** close: the qualifying gap from the fastest to the median team grew by about `r percent(gap_26 / gap_25 - 1)` after four years of convergence. This matches the historical pattern from Q1: resets spread teams apart, and stable rules bring them back together.
+</div>
+
+# Conclusion
+
+**Does changing the rules ever change the winner?** *Usually, yes, but it rarely creates a closer fight.*
+
+1. Rule changes are the moments when the order **can** change. A new top team appeared after 8 of 11 major resets, compared with roughly half of normal seasons.
+2. The team that gets the new rules right then **dominates**, and the field slowly converges until the next reset. 2014 (Mercedes), 2022 (Red Bull) and 2026 (Mercedes again) all follow this cycle.
+3. The 2026 rules produced **more overtaking** at the same circuits (about +20%), but a **wider gap** between teams, which is typical for a reset season.
+
+**Insight.** For teams, a rule change is the best opportunity to jump ahead. For the FIA, rule changes alone do not guarantee balance; stable rules (convergence) did more to close the field than resets did.
+
+## Limitations
+
+* Only 11 rule-change seasons, so the statistical power is low. The results are evidence, not proof.
+* The list of "major" resets is a judgement call.
+* My overtake count misses passes that are reversed within the same lap, and it cannot tell a true pass from a car slowing down with a problem. Wet races are not separated.
+* 2026 is incomplete (20 of 23 races), and its calendar differs from previous years.
+* The constant points system is my choice. Other systems could rank close seasons differently.
+
+## Future work
+
+* Use **FastF1 telemetry** to measure the 2026 "clipping" effect (cars losing speed on straights when the battery runs out) and link it to overtakes.
+* Add **budget-cap** data (since 2021) to separate the effect of the rules from the effect of spending limits.
+* Rerun the analysis after the 2026 finale and the 2027 season to see whether the field converges again as Q1 predicts.
+
+# References and acknowledgements
+
+* Mastromarco, C., & Runkel, M. (2009). Rule changes and competitive balance in Formula One motor racing. *Applied Economics*, 41(23), 3003–3014.
+* Bell, A., Smith, J., Sabel, C. E., & Jones, K. (2016). Formula for success: Multilevel modelling of Formula One driver and constructor performance, 1950–2014. *Journal of Quantitative Analysis in Sports*, 12(2), 99–112.
+* Jolpica F1 API: <https://github.com/jolpica/jolpica-f1>
+* TracingInsights RaceData, CSV mirror of the Jolpica database, updated after every race: <https://github.com/TracingInsights/RaceData>
+* R packages: dplyr, tidyr, readr, stringr, purrr, forcats, ggplot2, scales, ggrepel, patchwork, knitr, kableExtra.
+* Team lineage table built by me from public team histories.
+
+# Appendix
+
+```{r save-figures, eval=params$save_figures, include=params$save_figures}
+# exporting charts
+dir.create("figures", showWarnings = FALSE)
+save_fig <- function(p, name, w = 10, h = 5.6) ggsave(file.path("figures", name), p, width = w, height = h, dpi = 200, bg = "white")
+save_fig(p_dominance, "01_dominance.png")
+save_fig(p_reshuffle, "02_reshuffle.png")
+save_fig(p_cycle, "03_cycle.png")
+save_fig(p_bump, "04_bump.png", h = 6)
+save_fig(p_lapchart, "05_lapchart.png")
+save_fig(p_passes, "06_passes.png")
+save_fig(p_paired, "07_paired.png", h = 6)
+save_fig(p_spread, "08_spread.png")
+save_fig(p_drivers, "09_drivers.png")
+save_fig(p_perm, "10_perm.png", h = 4)
+save_fig(p_grid, "11_grid.png", h = 4.6)
+```
+
+
+```{r session-info}
+sessionInfo()
+```
